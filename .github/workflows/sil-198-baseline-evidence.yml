@@ -470,7 +470,7 @@ jobs:
           sha256sum "$SIL_FW_ELF" "$SIL_FW_ELF_DEFAULT"
           renode_version=$("$SIL_RENODE" --version)
           printf '%s\n' "$renode_version"
-          [[ $renode_version =~ (^|[^0-9.])1\.16\.1([^0-9.]|$) ]]
+          grep -Fxq 'Renode v1.16.1.17033' <<< "$renode_version" || { printf 'BLOCKED: unexpected Renode build for pinned release archive\n'; exit 1; }
           export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST LIBGL_ALWAYS_SOFTWARE=1 GZ_IP=127.0.0.1
           unset DISPLAY
           source /opt/ros/jazzy/setup.bash
