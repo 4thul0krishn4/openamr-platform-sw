@@ -323,7 +323,12 @@ jobs:
           docker exec "$resolver" apt-get "${apt_options[@]}" update
           # Copy signed metadata and authenticated indices before package resolution or execution.
           docker cp "$resolver:/var/lib/apt/lists" "$state/apt-lists"
-          scan "$state/apt-lists"
+          docker cp "$resolver:/etc/apt/sources.list.d" "$state/apt-sources"
+          if docker exec "$resolver" test -f /etc/apt/sources.list; then
+            docker cp "$resolver:/etc/apt/sources.list" "$state/apt-sources.list"
+          fi
+          scan "$state/apt-lists" "$state/apt-sources"
+          if [[ -f $state/apt-sources.list ]]; then scan "$state/apt-sources.list"; fi
           mkdir "$state/pkg-index"
           shopt -s nullglob
           for idx in "$state/apt-lists/"*_Packages "$state/apt-lists/"*_Packages.lz4; do
@@ -348,7 +353,7 @@ jobs:
           printf 'Quarantined APT archives: %s\n' "${#archives[@]}"
           scan "${archives[@]}"
           python3 "$root/oci-apt.py" apt "$state/pkg-index" "$state/deb" > "$state/deb/SHA256SUMS"
-          rm -rf -- "$state/apt-lists" "$state/pkg-index"
+          rm -rf -- "$state/pkg-index"
           # Raw member tar streams and individual regular files, grouped to bound peak scratch.
           mkdir "$root/pkg-members" "$root/pkg-tars"
           count=0
@@ -371,17 +376,30 @@ jobs:
 
           # The local installer sees only scanned package bytes and has no network.
           docker run --detach --pull never --network none --name "$installer" --entrypoint /bin/sleep \
-            --mount "type=bind,source=$state/deb,target=/deps,readonly" "sha256:$ros_config" infinity
+            --mount "type=bind,source=$state,target=/replay,readonly" "sha256:$ros_config" infinity
           [[ $(docker inspect --format '{{.HostConfig.NetworkMode}}' "$installer") == none ]] || blocked 'installer unexpectedly networked'
-          docker exec -i "$installer" bash -se <<'INSTALL'
+          docker exec -i "$installer" bash -se -- "${apt_options[@]}" -- "${packages[@]}" <<'INSTALL'
           set -o pipefail
-          cd /deps
-          sha256sum --check --strict SHA256SUMS >/dev/null
+          opts=()
+          while [[ $1 != -- ]]; do opts+=("$1"); shift; done
+          shift
+          (cd /replay/deb; sha256sum --check --strict SHA256SUMS >/dev/null)
+          # Replay APT's authenticated remote-index transaction from the private local
+          # cache. Do not pass .deb paths as package arguments: apt may use a relative
+          # pathname for an epoch-versioned local archive when run inside that directory.
+          rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /etc/apt/sources.list.d/*
+          rm -f /etc/apt/sources.list
+          cp -a /replay/apt-lists/. /var/lib/apt/lists/
+          cp -a /replay/apt-sources/. /etc/apt/sources.list.d/
+          if [[ -f /replay/apt-sources.list ]]; then cp -a /replay/apt-sources.list /etc/apt/sources.list; fi
+          cp /replay/deb/*.deb /var/cache/apt/archives/
+          (cd /var/cache/apt/archives; sha256sum --check --strict /replay/deb/SHA256SUMS >/dev/null)
           export DEBIAN_FRONTEND=noninteractive
           # In addition to the namespace, prevent interactive service startup by package hooks.
           printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
           chmod 0755 /usr/sbin/policy-rc.d
-          apt-get -y --no-download --no-install-recommends install /deps/*.deb
+          apt-get "${opts[@]}" -y --no-download --no-install-recommends install "$@"
+          test -z "$(dpkg --audit)"
           for package in gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi ros-jazzy-ros-gz-sim ros-jazzy-gz-sim-vendor; do
             dpkg-query -W -f='${Package}\t${Version}\n' "$package"
           done
@@ -389,7 +407,7 @@ jobs:
           runtime_id=$(docker commit "$installer" "$key:runtime")
           [[ $runtime_id =~ ^sha256:[0-9a-f]{64}$ ]] || blocked 'invalid offline runtime image ID'
           docker rm -f "$installer" >/dev/null
-          rm -rf -- "$state/deb"
+          rm -rf -- "$state/deb" "$state/apt-lists" "$state/apt-sources" "$state/apt-sources.list"
 
           # Source objects, exact commit worktrees and the simulator archive are all scanned before use.
           quarantine_git https://github.com/openAMRobot/openamr-platform-sw.git "$base" "$state/sw"
