@@ -21,6 +21,8 @@ import rclpy
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 
+from renode_capture import check_drive_capture
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'test_renode'))
 from fw_probe import FwProbe, Spinner, is_nan, pinned_line, renode_inputs, run_after_banner  # noqa: E402,E501
@@ -235,35 +237,11 @@ def test_fresh_renode_start_has_boot_id_1(sil, after_restart):
     assert sil.status['renode_starts'] == 2
 
 
-def audit_capture_file(path):
-    audit = renode_fw.SdoAudit(1)
-    frames = 0
-    with open(path, encoding='utf-8') as f:
-        for line in f:
-            stamp, _iface, frame = line.split()
-            ident, data = frame.split('#')
-            audit.feed(int(ident, 16), bytes.fromhex(data), float(stamp.strip('()')),
-                       len(ident) > 3)
-            frames += 1
-    return frames, audit.summary()
-
-
-def test_host_client_sent_no_sdo_and_never_two_requests_outstanding(sil):
+def test_host_client_sent_no_sdo_and_never_two_requests_outstanding(sil, after_restart):
     """Negative test over the whole capture of vcan_drive."""
-    time.sleep(1.0)
-    live, status, host = sil.audit, sil.status, sil.last[HOST_STATE]
-    frames, s = audit_capture_file(live['capture_file'])
-    print('capture %s: %d frames; audit %s; firmware tx %d over %d boots' % (
-        live['capture_file'], frames, {k: v for k, v in s.items() if k != 'examples'},
-        status['fw_tx_total'], len(status['boots'])))
-    assert frames >= live['frames'] > 1000
-    assert s['non_upload'] == 0, s['examples']
-    assert s['overlaps'] == 0, s['examples']
-    assert s['uploads'] > 200
-    # Every upload request on the bus is one the image counted as sent ("tx"). The image prints
-    # its counter every 100 ms, so up to one period of requests (5) per boot is not counted yet.
-    extra = s['uploads'] - status['fw_tx_total']
-    assert 0 <= extra <= 6 * len(status['boots']), (s['uploads'], status['fw_tx_total'])
+    _, boot, _ = after_restart
+    check_drive_capture(sil, boot)
+    host = sil.last[HOST_STATE]
     assert host['mode'] == 'command_only' and host['sdo_frames_refused'] == 0
     assert host['pdo_frames_sent'] > 100
     assert sil.last[DRIVE_STATE]['rpdo_frames'] > 100
